@@ -1,30 +1,62 @@
-"""Run the trusted local Wildfire notebook with a fixed, small event split."""
+"""Train on the complete protocol split and restrict only the held-out tests."""
 import argparse
 import hashlib
 import json
 import os
+import shutil
 import warnings
-from functools import lru_cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
+import numpy as np
 import pandas as pd
 import torch
 
 MODES = ("mean", "mean_last", "mean_last_previous")
-EVENTS = {
-    "train": ["20777487", "20901127", "21889717", "21889992"],
-    "val": ["20562846"],
+TEST_EVENTS = {
     "test_af": ["camp_fire"],
     "test_ba": ["US_2021_CA4086312235520210630", "US_2021_CA3451712013120211011"],
 }
 
 
+def cached_reader(frames, root, dates_by_event):
+    """Keep full-precision daily arrays on scratch disk, with a rolling RAM buffer."""
+    ready = set()
+    enabled = True
+
+    def read(event):
+        nonlocal enabled
+        if event not in ready:
+            if enabled:
+                print("Preparing daily inputs", event, flush=True)
+            for index, frame in enumerate(frames(event)):
+                if enabled:
+                    try:
+                        np.savez(root / f"{event}-{index}.npz", **frame)
+                    except OSError as error:
+                        print("Cache unavailable, streaming remaining inputs", error)
+                        enabled = False
+                yield frame
+            if enabled:
+                ready.add(event)
+            return
+        for index in range(len(dates_by_event[event])):
+            with np.load(root / f"{event}-{index}.npz", allow_pickle=False) as archive:
+                yield dict(archive)
+
+    return read
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cpu", action="store_true", help="Allow a local CPU test")
-    parser.add_argument("--epochs", type=int, default=1, choices=range(1, 6))
+    parser.add_argument("--epochs", type=int, default=20)
+    parser.add_argument("--check-only", action="store_true",
+                        help="Check real windows, input files and gradients without training")
     args = parser.parse_args()
-    if not torch.cuda.is_available() and not args.cpu:
+    if args.epochs < 1:
+        parser.error("--epochs must be positive")
+    if not torch.cuda.is_available() and not (args.cpu or args.check_only):
         parser.error("No CUDA device. Run quick.sh inside a GPU allocation.")
     if not torch.cuda.is_available():
         torch.set_num_threads(4)
@@ -48,8 +80,14 @@ def main():
         raise RuntimeError("Review the notebook training cells before running.")
     execute(setup)
     roles = ns["roles"]
-    ids = [e for group in EVENTS.values() for e in group]
-    for role, events in EVENTS.items():
+    events_by_role = {
+        role: roles.index[roles.role == role].tolist() for role in ("train", "val")
+    }
+    if [len(events_by_role[r]) for r in ("train", "val")] != [104, 13]:
+        raise ValueError("Expected all 104 train and 13 validation series")
+    events_by_role.update(TEST_EVENTS)
+    ids = [e for group in events_by_role.values() for e in group]
+    for role, events in events_by_role.items():
         if not roles.loc[events, "role"].eq(role).all():
             raise ValueError(f"Unexpected protocol split for {events}")
     subset = roles.loc[ids]
@@ -62,32 +100,58 @@ def main():
     execute(inventory)
     ns.update(roles=subset, TRAIN=True, TS=4, BATCH=1, EPOCHS=args.epochs,
               SPREAD_TEMPORAL="mean", display=print)
-    print("Quick test only. Selected events per role", subset.role.value_counts().to_dict())
+    print("Full training and validation, reduced test", subset.role.value_counts().to_dict())
+    print(f"TS=4, batch=1, epochs per stage={args.epochs}", flush=True)
     for cell in body:
         execute(cell)
         ns["plt"].close("all")
-    for role in EVENTS:
-        observed = {s.event for s in ns["windows"](role, 4, role != "test_af")}
-        if observed != set(EVENTS[role]):
-            raise ValueError(f"Missing consecutive windows in {role}")
+    missing = set(ids) - set(ns["dates"])
+    if missing:
+        raise ValueError(f"Missing series: {sorted(missing)}")
+    points = ns["points"]
+    if points is None:
+        raise ValueError("Set FIRMS_CSV")
+    if "event" in points:
+        missing = set(subset.index[subset.role != "test_af"]) - set(points.event)
+        if missing:
+            raise ValueError(f"Missing FIRMS coverage: {sorted(missing)}")
+    # A TS4 spread window needs four inputs plus a next-day label.
+    # Some short training series contribute only to normalization or detection.
+    expected = [
+        ("train", False, 103, 1511), ("val", False, 13, 239),
+        ("train", True, 102, 1408), ("val", True, 13, 226),
+        ("test_af", False, 1, 5), ("test_ba", False, 2, 12),
+        ("test_ba", True, 2, 14),
+    ]
+    for role, spread, n_events, n_windows in expected:
+        samples = list(ns["windows"](role, 4, spread))
+        used = {sample.event for sample in samples}
+        task = "spread" if spread else "detection"
+        print(role, task, len(used), "series,", len(samples), "candidate windows")
+        if (len(used), len(samples)) != (n_events, n_windows):
+            raise ValueError(f"Check {role} {task} dates against the TS4 protocol")
     # The notebook already checked gradients for mean in section 8.4.
     for mode in MODES[1:]:
         ns["smoke_test"](ns["demo"], ns["demo_stats"], 4, ns["DEVICE"], mode)
-    # Reuse deterministic daily rasters across epochs and modes (about 1 GiB
-    # of host RAM for these eight events). Window construction stays unchanged.
-    original_frames = ns["frames"]
+    if args.check_only:
+        print("Checks passed. No training requested.")
+        return
 
-    @lru_cache(maxsize=len(ids))
-    def cached_frames(event):
-        if event not in ids:
-            raise ValueError(f"Unexpected event {event}")
-        print("Reading", event, subset.at[event, "role"])
-        return tuple(original_frames(event))
+    scratch = Path(os.environ.get("SATFIRE_CACHE_DIR") or os.environ.get("SLURM_TMPDIR") or out)
+    scratch.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix="ts4-frames-", dir=scratch) as tmp:
+        if shutil.disk_usage(tmp).free >= 32 * 1024**3:
+            print("Temporary daily cache", tmp)
+            ns["frames"] = cached_reader(ns["frames"], Path(tmp), ns["dates"])
+        else:
+            print("Less than 32 GiB free. Streaming daily inputs directly from GeoTIFFs.")
+        train(ns, execute, pretrain, joint, test, events_by_role, notebook, out)
 
-    ns["frames"] = cached_frames
+
+def train(ns, execute, pretrain, joint, test, events_by_role, notebook, out):
     execute(pretrain)
     shared = ns["run"]
-    config = dict(ns["config"], quick_test=True, events=EVENTS,
+    config = dict(ns["config"], full_training=True, reduced_test=True, events=events_by_role,
                   notebook_sha256=hashlib.sha256(notebook).hexdigest())
     config.pop("spread_temporal")
     (shared / "config.json").write_text(json.dumps(config, indent=2))
@@ -121,7 +185,7 @@ def main():
         del ns["joint"], ns["model"]
     result = pd.concat(summaries, ignore_index=True)
     result.to_csv(out / "comparison.csv", index=False)
-    print("Quick check only. Do not use for model selection.")
+    print("Reduced test only. Use validation for model selection.")
     print(result[["mode", "cohort", "events", "windows", "macro_iou", "macro_f1"]].to_string(index=False))
     print("Results:", out)
 
