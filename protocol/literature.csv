@@ -1,7 +1,0 @@
-source,task,model,TS,IoU,F1,IoU_sd,F1_sd,table,protocol,url
-TS-SatFire,Active Fire,SwinUNETR-3D,2,0.727,0.823,,,5,Original protocol,https://doi.org/10.1038/s41597-025-06271-3
-TS-SatFire,Burned Area,SwinUNETR-3D,2,0.789,0.869,,,5,Original protocol,https://doi.org/10.1038/s41597-025-06271-3
-TS-SatFire,Fire Progress,U-Net-3D,6,0.338,0.375,,,3,Original protocol,https://doi.org/10.1038/s41597-025-06271-3
-SpaSE-UNet3D,Active Fire,SpaSE-UNet3D,2,0.7466,0.8549,0.0008,0.0005,5,Pooled pixels over 15 annotated fires averaged over five runs,https://www.mdpi.com/1424-8220/26/16/5116
-SpaSE-UNet3D,Fire Progress,SpaSE-UNet3D,2,0.2380,0.3845,0.0169,0.0221,6,Pooled pixels over 24 fires averaged over five runs,https://www.mdpi.com/1424-8220/26/16/5116
-SMA-UNet,Active Fire,SMA-UNet,,0.7516,0.8457,,,1,Preprint protocol,https://arxiv.org/abs/2607.16472

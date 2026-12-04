@@ -1,51 +1,14 @@
 # Wildfire mapping and next-day spread
 
-Open [Wildfire.ipynb](Wildfire.ipynb) for an executed, English-language walkthrough. It starts with the architecture diagram, inspects real TS-SatFire observations, constructs predictors, and trains a spatiotemporal ViT and a boundary-gated spread U-Net. The saved outputs show a small input and gradient check. Full training is opt-in.
+## Dataset
 
-[Study comparison (PDF)](figures/comparison.pdf) · [Observation duration](figures/duration.png) · [Window counts](protocol/window_counts.csv) · [Architecture](figures/architecture.png)
-
-![Reported IoU and F1 for three wildfire tasks](figures/comparison.png)
-
-## Run locally
-
-Use Python 3.11. On a CUDA machine, install the appropriate [PyTorch wheel](https://pytorch.org/get-started/locally/) for the machine before installing the remaining requirements. A CPU is enough for the default demonstration.
-
-```bash
-git clone https://github.com/Ljwook92/ts_code.git
-cd ts_code
-python3.11 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-export TS_SATFIRE_ROOT="/absolute/path/to/ts-satfire"
-export FIRMS_CSV="/absolute/path/to/viirs_snpp.csv.gz"
-jupyter lab Wildfire.ipynb
-```
-
-Select the environment's Python kernel. Run the cells from the top. To rebuild only the study chart, install pandas, NumPy and matplotlib, then run `python compare.py`. The chart needs no satellite files or GPU.
-
-## External data
-
-1. Download and extract the [TS-SatFire GeoTIFF release](https://www.kaggle.com/datasets/z789456sx/ts-satfire) linked by the [dataset authors](https://github.com/zhaoyutim/TS-SatFire). Use the raw event directories, not preprocessed model tensors. Set TS_SATFIRE_ROOT to their parent. Keep the dataset outside the checkout.
-2. For D6 and D7, obtain [NASA FIRMS VIIRS S-NPP archive](https://firms.modaps.eosdis.nasa.gov/download/) detections covering the study regions and dates, including the preceding UTC day and a 50 km spatial buffer. Combine non-overlapping exports into one CSV or gzipped CSV with acq_date (YYYY-MM-DD), longitude and latitude in decimal degrees. The optional event column restricts points to a specific folder ID. Without it, the file is treated as a common point catalog. Avoid duplicate detections across overlapping exports. An empty covered date is interpreted as zero detections. Confirm coverage before fitting. Archive versions and spatial filtering can change these features.
-3. Without FIRMS_CSV, omit that export command. The example marks D6 and D7 missing, uses zero standardized placeholders for the wiring check, and blocks full training. With no external data at all, the saved notebook, figures and comparison script remain usable.
-
-Expected layout for one example date
-
-```text
-ts-satfire/
-  21748801/
-    VIIRS_Day/2018-05-31_VIIRS_Day.tif
-    VIIRS_Night/2018-05-31_VIIRS_Night.tif
-    FirePred/2018-05-31_FirePred.tif
-```
-
-The repository contains protocol metadata, figure previews and aggregate results. It excludes raw imagery, FIRMS rows, raster arrays and model weights. The data providers' terms apply to their respective products.
+[TS-SatFire on Kaggle](https://www.kaggle.com/datasets/z789456sx/ts-satfire)
 
 ## What gets counted
 
 The inspected release has 179 event folders with FirePred, including 178 with daytime imagery and 3,556 daytime scenes. Event 24332700 has no daytime series. A series ID can represent one part of a larger incident. The histogram measures the inclusive date span of each available series. The notebook exports a complete per-event CSV with dates, observations and gaps.
 
-The project keeps 104 training and 13 validation series, excludes 20 overlapping series, and uses separate tests for 17 AF and 24 BA/spread series. Reconstruction uses contiguous calendar days and a single output date for each window. These are the counts produced by this walkthrough, not a claim about the number of training iterations in every earlier experiment.
+The project keeps 104 training and 13 validation series, excludes 20 overlapping series, and uses separate tests for 17 AF and 24 BA/spread series. Each window uses consecutive calendar days and has one target date. TS is the number of input days. AF means active fire and BA means burned area.
 
 | TS | Detection train / val | AF test | BA test | Spread train / val | Spread test |
 |---:|---:|---:|---:|---:|---:|
@@ -55,18 +18,57 @@ The project keeps 104 training and 13 validation series, excludes 20 overlapping
 
 The 35-panel gallery contains 27 raw predictors, seven derived predictors and one reference overlay. B1–B3 appear separately. AF/BA test windows use shared end dates across TS. A spread window ends one day before its target. The last-day boundary record must be available when the forecast is issued.
 
-## Fit a new experiment
+## Metrics
 
-Set TS to 2, 4 or 6 and TRAIN to True in Section 1. Restart the kernel and run all cells for each length. The notebook fits training-only normalization, trains the two ViT heads, selects a validation checkpoint, and jointly fine-tunes a copy with the U-Net. Default settings are 20 epochs per stage and batch size one. The reference implementation streams GeoTIFFs each epoch and prioritizes readability over training speed. For a new run set TS_OUTPUT to an external directory, or use the ignored runs directory. Each run saves its own normalization, configuration, checkpoint files, epoch histories, per-window test counts and summary.
+For next-day spread, a positive pixel is a location where the reference records fire for the first time on the target day. We score only eligible pixels. The same formulas apply to active fire and burned area using their respective reference masks.
 
-## Interpret the comparison
+| Pixel count | Meaning |
+|---|---|
+| True positive (TP) | The prediction and the reference both mark the pixel as positive. |
+| False positive (FP) | Only the prediction marks the pixel as positive. |
+| False negative (FN) | Only the reference marks the pixel as positive. |
 
-[Archived results](protocol/archived_results.csv) summarize three previous task-specific models. They are separate from the illustrated 13-channel ViT and 24-channel U-Net implemented here. For HM_both, the same 730 spread windows yield 39.95% event-macro IoU and 25.26% pooled IoU. The first averages windows within each event and weights events equally. The second pools confusion counts over all pixels. The archived file supports an independent pooled-score check. Rebuilding event means requires the original window records.
+| Metric | Formula | Interpretation |
+|---|---|---|
+| Intersection over Union (IoU) | TP / (TP + FP + FN) | The share of the combined area where the prediction and reference overlap. Each pixel in the union is counted once. |
+| Dice / F1 | 2TP / (2TP + FP + FN) | The harmonic mean of precision and recall. Binary Dice and F1 give the same score for the same mask pair. |
+| Precision | TP / (TP + FP) | Of the pixels predicted as positive, how many were correct? |
+| Recall | TP / (TP + FN) | Of the positive reference pixels, how many did the model detect? |
 
-The [literature table](protocol/literature.csv) identifies the model, source table, sequence length where applicable and URL for each bar. Reported protocols differ. Missing results are left blank. The published rows are contextual references, not a common re-evaluation.
+Correctly predicted background pixels (true negatives) do not enter these formulas. Precision and recall are undefined when their respective denominators are zero.
 
-- [TS-SatFire, Scientific Data](https://doi.org/10.1038/s41597-025-06271-3), Tables 3 and 5. Highest IoU by task across the two tables.
-- [SpaSE-UNet3D, Sensors](https://www.mdpi.com/1424-8220/26/16/5116), Tables 5 and 6. Two-day results, five runs, 15 annotated AF fires and 24 spread fires.
-- [SMA-UNet, arXiv preprint](https://arxiv.org/abs/2607.16472), Table 1. TS-SatFire AF only.
+## Aggregation methods
 
-The [event file](protocol/events.csv) fixes the project split, overlap groups and reference selectors. Selector 2 identifies the AF-only test. Selectors 0 and 1 control the perimeter/AF rules in Section 5. Thresholds in protocol/af_thresholds.json and checksums in protocol/official_af_hashes.csv support the [upstream AF reference procedure](https://github.com/zhaoyutim/TS-SatFire/blob/da7573219967edfe17e317310b66fd8a913f4a2e/satimg_dataset_processor/satimg_dataset_processor.py). They contain no pixel masks.
+**Event macro — each fire counts equally.** Compute IoU and F1 for each evaluated day. Average each metric within a fire, then average those fire-level scores across fires. A fire with five evaluated days has the same weight as one with fifty.
+
+**Pooled — combine pixel counts before scoring.** Sum TP, FP and FN across all fires and days, then apply each formula once. For pooled IoU, a fire with a larger combined predicted and reference area has more influence.
+
+### Days with no new spread
+
+**On a day with no recorded spread, IoU and F1 are 100% only if the model also predicts no spread.** This is the scoring convention in [Section 9.1 of the notebook](Wildfire.ipynb). We skip windows with no eligible pixels.
+
+| New spread in the reference | Predicted spread | IoU | F1 |
+|---|---|---:|---:|
+| None | None | 100% | 100% |
+| None | Some | 0% | 0% |
+| Some | None | 0% | 0% |
+| Some | Some | Depends on overlap | Depends on overlap |
+
+### Example from the four-day spread model
+
+The archived **HM_both (TS = 4)** test run covered **24 fires and 730 forecast windows**. Each window represents one fire on one target date. Different fires can share a calendar date.
+
+- **551 windows (75.5%)** had at least one newly recorded fire pixel.
+- **179 windows (24.5%)** had no newly recorded fire pixels. The model correctly predicted no spread in **159** of them and predicted spread in the other **20**.
+
+The 159 correct no-spread forecasts each scored 100% in their fire's daily average. They contributed zero TP, FP and FN, so they had no effect on pooled IoU or F1. The 20 false alarms scored 0% individually and added false positives to the pooled counts.
+
+This helps explain why **event-macro IoU was 39.95%** and **pooled IoU was 25.26%** for the same predictions. The two methods also give different weights to fires and days with different amounts of spread. The pooled IoU was 19,683 / (19,683 + 31,736 + 26,488). These figures describe the archived run. The notebook reports event-macro scores and saves the counts needed to calculate pooled scores.
+
+## References
+
+1. Dosovitskiy, A., et al. (2021). [An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale](https://openreview.net/forum?id=YicbFdNTTy). *ICLR*.
+2. Çiçek, Ö., Abdulkadir, A., Lienkamp, S. S., Brox, T., & Ronneberger, O. (2016). [3D U-Net: Learning Dense Volumetric Segmentation from Sparse Annotation](https://arxiv.org/abs/1606.06650). *MICCAI*.
+3. Zhao, Y., Gerard, S., & Ban, Y. (2025). [TS-SatFire: A Multi-Task Satellite Image Time-Series Dataset for Wildfire Detection and Prediction](https://doi.org/10.1038/s41597-025-06271-3). *Scientific Data*, 12, 1817.
+4. Mavros, N., & Katsaros, D. (2026). [SpaSE-UNet3D: Sensor-Driven Wildfire Detection and Progression Prediction from VIIRS Multispectral Imagery](https://doi.org/10.3390/s26165116). *Sensors*, 26(16), 5116.
+5. Zeng, Y., & Wu, J. (2026). [Spectral-Morphological Attention U-Net: An Efficient Network for Active Wildfire Detection](https://arxiv.org/abs/2607.16472). *arXiv preprint*, 2607.16472.
