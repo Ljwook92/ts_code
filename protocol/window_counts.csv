@@ -1,0 +1,10 @@
+TS,Task,Train,Validation,Test
+2,Active fire,1719,265,85
+2,Burned area,1719,265,699
+2,Next-day spread,1615,252,792
+4,Active fire,1511,239,85
+4,Burned area,1511,239,699
+4,Next-day spread,1408,226,730
+6,Active fire,1306,213,85
+6,Burned area,1306,213,699
+6,Next-day spread,1208,200,668
