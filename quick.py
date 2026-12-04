@@ -14,8 +14,8 @@ MODES = ("mean", "mean_last", "mean_last_previous")
 EVENTS = {
     "train": ["20777487", "20901127", "21889717", "21889992"],
     "val": ["20562846"],
-    "test_af": ["blue_ridge_fire"],
-    "test_ba": ["US_2021_CA4086312235520210630", "US_2021_NM3340210587120210426"],
+    "test_af": ["camp_fire"],
+    "test_ba": ["US_2021_CA4086312235520210630", "US_2021_CA3451712013120211011"],
 }
 
 
@@ -111,6 +111,10 @@ def main():
         else:
             pd.testing.assert_frame_equal(reference, keys)
         report = ns["report"]
+        for task, expected in {"AF": 1, "BA": 2, "Spread": 2}.items():
+            row = report[(report.task == task) & (report.cohort == "all")].iloc[0]
+            if row.events != expected or row.tp + row.fn == 0:
+                raise ValueError(f"Check {task} test labels and event coverage")
         summaries.append(report[report.task == "Spread"].assign(mode=mode))
         if mode == "mean":
             report[report.task != "Spread"].to_csv(out / "detection.csv", index=False)

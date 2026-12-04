@@ -16,8 +16,10 @@ The script inventories the archive and selects eight short series from the exist
 | Task | Train windows | Validation windows | Test windows | Test fires |
 |---|---:|---:|---:|---:|
 | Active fire | 17 | 5 | 5 | 1 |
-| Burned area | 17 | 5 | 10 | 2 |
-| Next-day spread | 13 | 4 | 12 | 2 |
+| Burned area | 17 | 5 | 11 | 2 |
+| Next-day spread | 13 | 4 | 14 | 2 |
+
+The BA test has 12 candidate windows. One has no valid reference pixels, leaving 11 scored windows. The test series were chosen for short duration and label coverage.
 
 All stages use TS = 4 and batch size 1. The default is one epoch of ViT training on four fires and one epoch of joint training per mode. A single validation fire is used throughout. Each mode starts from a copy of the same ViT with the same initialization seed for the shared U-Net layers.
 
